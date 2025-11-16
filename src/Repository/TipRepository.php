@@ -16,20 +16,18 @@ class TipRepository extends ServiceEntityRepository
         parent::__construct($registry, Tip::class);
     }
 
-    //    /**
-    //     * @return Tip[] Returns an array of Tip objects
-    //     */
-    //    public function findByExampleField($value): array
-    //    {
-    //        return $this->createQueryBuilder('t')
-    //            ->andWhere('t.exampleField = :val')
-    //            ->setParameter('val', $value)
-    //            ->orderBy('t.id', 'ASC')
-    //            ->setMaxResults(10)
-    //            ->getQuery()
-    //            ->getResult()
-    //        ;
-    //    }
+       /**
+        * @return Tip[] Returns an array of Tip objects
+        */
+       public function findByMonth(int $month): array
+       {
+            return $this->createQueryBuilder('t')
+                ->andWhere('JSON_CONTAINS(t.months, :month) = 1')
+                ->setParameter('month', json_decode($month))
+                ->getQuery()
+                ->getResult()
+            ;
+       }
 
     //    public function findOneBySomeField($value): ?Tip
     //    {
