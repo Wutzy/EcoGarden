@@ -26,7 +26,7 @@ class ExternalApiController extends AbstractController
      * @return JsonResponse
      */
     #[Route('/meteo', name: 'external_api', methods: 'GET')]
-    public function getWeather(HttpClientInterface $httpClient, Request $request, TagAwareCacheInterface $cache): JsonResponse
+    public function getWeather(HttpClientInterface $httpClient, Request $request, TagAwareCacheInterface $cache, string $weatherApiKey): JsonResponse
     {
 
         $city = $request->query->get('city', $this->getUser()->getCity()); // récupère ?city=10
@@ -36,7 +36,7 @@ class ExternalApiController extends AbstractController
         dump($cacheKey);
         /** @var JsonResponse $data */
         try {
-            $data = $cache->get($cacheKey, function (ItemInterface $item) use ($httpClient, $city) {
+            $data = $cache->get($cacheKey, function (ItemInterface $item) use ($httpClient, $city, $weatherApiKey) {
             // dump de test pour voir si on met en cache comme il faut
             dump('CALLBACK EXECUTE : PAS EN CACHE');
                 // durée de vie du cache (10 minutes)
@@ -48,7 +48,7 @@ class ExternalApiController extends AbstractController
                 // API CALL
                 $response = $httpClient->request(
                     'GET',
-                    'http://api.weatherapi.com/v1/current.json?key=3415eab6b0c94f95b92163532250511&q=' . $city . '&aqi=no'
+                    'http://api.weatherapi.com/v1/current.json?key=' . $weatherApiKey . '&q=' . $city . '&aqi=no'
                 );
 
                 $json = json_decode($response->getContent(), true);
@@ -65,10 +65,10 @@ class ExternalApiController extends AbstractController
             ], 502);
         }
 
+        dump('Temperature : ' . $data['current']['temp_c'] . ' °C');
+        dump('Conditon : ' . $data['current']['condition']['text']);
+        dump('Vent : ' . $data['current']['wind_kph'] . ' k/h');
 
-        return new JsonResponse($data);
-
-        //return new JsonResponse(['error' => 'Invalid city'], Response::HTTP_BAD_REQUEST);
-        
+        return new JsonResponse($data);        
     }
 }
