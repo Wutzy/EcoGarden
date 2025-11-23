@@ -5,6 +5,7 @@ namespace App\Controller;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use App\Entity\Tip;
@@ -20,56 +21,22 @@ final class TipController extends AbstractController
     {
         $month = $request->query->getInt('month'); // récupère ?month=10
 
-        if ($month && ($month < 1 || $month > 12)) {
+        if (empty($month))
+        {
+            $currentDate = new \DateTime();
+            $month = $currentDate->format('m');
+        }
+
+        if ($month < 1 || $month > 12) {
             return new JsonResponse(['error' => 'Invalid month'], Response::HTTP_BAD_REQUEST);
         }
-        $tips = $month ? $repository->findByMonth($month) : $repository->findAll();
+
+        $tips = $repository->findByMonth($month);
 
         $data = $serializer->serialize($tips, 'json');
 
         return new JsonResponse($data, Response::HTTP_OK);
     }
-
-    /**
-     * GET /tip
-     * Renvoie les Tips du mois en cours (fuseau Europe/Paris).
-     * Accessible à tout utilisateur authentifié.
-     */
-    // #[Route('/tip/currentMonth', name: 'tip_current_month', methods: ['GET'])]
-    // public function getCurrentMonth(TipRepository $repository): Response
-    // {
-    //     $month = (int) (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Paris')))->format('n');
-    //     $tips = $repository->findByMonth($month);
-    //     $data = array_map(fn(Tip $tip) => [
-    //         'id'      => $tip->getId(),
-    //         'content' => $tip->getContent(),
-    //         'months'  => $tip->getMonths(),
-    //     ], $tips);
-
-    //     return new JsonResponse($data, Response::HTTP_OK);
-    // }
-
-
-    /**
-     * GET /tips/{month}
-     * Renvoie la liste des conseils applicables au mois donné (1 à 12).
-     * Accessible à tout utilisateur authentifié.
-     */
-    // #[Route('/tips/{month}', name: 'tips_by_month', methods: ['GET'])]
-    // public function getByMonth(int $month, TipRepository $repository): Response
-    // {
-    //     if ($month < 1 || $month > 12) {
-    //         return new JsonResponse(['error' => 'Invalid month'], Response::HTTP_BAD_REQUEST);
-    //     }
-    //     $tips = $repository->findByMonth($month);
-    //     $data = array_map(fn(Tip $tip) => [
-    //         'id'      => $tip->getId(),
-    //         'content' => $tip->getContent(),
-    //         'months'  => $tip->getMonths(),
-    //     ], $tips);
-
-    //     return new JsonResponse($data, Response::HTTP_OK);
-    // }
 
     /**
      * POST /tips
@@ -78,20 +45,27 @@ final class TipController extends AbstractController
      * Réservé aux administrateurs (ROLE_ADMIN).
      */
     #[Route('/tips', name: 'tips_create', methods: ['POST'])]
-    public function create(Request $request, EntityManagerInterface $em, SerializerInterface $serializer, ValidatorInterface $validator): Response
+    public function create(Request $request, EntityManagerInterface $em, SerializerInterface $serializer, ValidatorInterface $validator, Security $security): Response
     {
-        $data = json_decode($request->getContent(), true);
-        if (!is_array($data) || !isset($data['content'], $data['months']) || !is_array($data['months'])) {
-            return new JsonResponse(['error' => 'Invalid request body'], Response::HTTP_BAD_REQUEST);
+        // check si admin
+        if (!$security->isGranted('ROLE_ADMIN')) {
+            return new JsonResponse([
+                'error' => 'Accès refusé, droits insuffisants',
+            ], Response::HTTP_FORBIDDEN);
         }
 
+        // $data = json_decode($request->getContent(), true);
+        // if (!is_array($data) || !isset($data['content'], $data['months']) || !is_array($data['months']) || $data['months'] < 1 || $data['months'] > 12) {
+        //     return new JsonResponse(['error' => 'Invalid request body'], Response::HTTP_BAD_REQUEST);
+        // }
+
         try {
-        $tip = $serializer->deserialize($request->getContent(), Tip::class, 'json');
+        $tip = $serializer->deserialize($request->getContent(), Tip::class, 'json', ['groups' => ['tip:write']]);
         } catch (\Exception $e) {
             return new JsonResponse(['error' => 'Invalid JSON format'], Response::HTTP_BAD_REQUEST);
         }
 
-        $errors = $validator->validate($tip);
+        $errors = $validator->validate($tip, null, ['tip:write']);
         if (count($errors) > 0) {
             return new JsonResponse(['error' => (string) $errors], Response::HTTP_BAD_REQUEST);
         }
@@ -99,56 +73,88 @@ final class TipController extends AbstractController
         $em->persist($tip);
         $em->flush();
 
-        $json = $serializer->serialize($tip, 'json', ['groups' => ['tip:read']]);
+        $json = $serializer->serialize($tip, 'json');
 
         return new JsonResponse([
             'message' => "Conseil créé avec succés",
-            'data' => $json,
+            'data' => json_decode($json, true),
         ], Response::HTTP_CREATED);
     }
 
     /**
      * PUT /tip/{id}
      * Mise à jour partielle d’un conseil existant.
-     * Les champs `content` et `months` sont facultatifs. Réservé aux administrateurs.
+     * Réservé aux admins
      */
     #[Route('/tips/{id}', name: 'tip_update', methods: ['PUT'])]
-    public function update(Tip $tip, Request $request, EntityManagerInterface $em): Response
+    public function update(Tip $tip, Request $request, EntityManagerInterface $em, Security $security, SerializerInterface $serializer, ValidatorInterface $validator): Response
     {
-        $tip = $em->getRepository(Tip::class)->find($id);
+        // check si admin
+        if (!$security->isGranted('ROLE_ADMIN')) {
+            return new JsonResponse([
+                'error' => 'Accès refusé, droits insuffisants',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
+        //$tip = $em->getRepository(Tip::class)->find($id);
+
         if (!$tip) {
             return new JsonResponse(['error' => 'Tip not found'], Response::HTTP_NOT_FOUND);
         }
 
-        $data = json_decode($request->getContent(), true);
-        if (!is_array($data)) {
-            return new JsonResponse(['error' => 'Invalid request body'], Response::HTTP_BAD_REQUEST);
+        // Mise à jour partielle via le serializer
+        try {
+            $serializer->deserialize(
+                $request->getContent(),
+                Tip::class,
+                'json',
+                [
+                    'groups' => ['tip:write'],
+                    'object_to_populate' => $tip, // met à jour l’objet existant
+                ]
+            );
+        } catch (\Throwable $e) {
+            return new JsonResponse([
+                'error' => 'Invalid JSON format',
+            ], Response::HTTP_BAD_REQUEST);
         }
 
-        if (isset($data['content'])) {
-            $tip->setContent($data['content']);
+        // recheck après modif
+        $errors = $validator->validate($tip, null, ['tip:write']);
+        if (count($errors) > 0) {
+            return new JsonResponse([
+                'error' => (string) $errors,
+            ], Response::HTTP_BAD_REQUEST);
         }
-        if (isset($data['months']) && is_array($data['months'])) {
-            $tip->setMonths(array_map('intval', $data['months']));
-        }
+
         $em->flush();
 
-        return new JsonResponse([
-            'id'      => $tip->getId(),
-            'content' => $tip->getContent(),
-            'months'  => $tip->getMonths(),
-        ], Response::HTTP_OK);
+        return $this->json(
+            [
+                'message' => 'Conseil mis à jour avec succès',
+                'data'    => $tip,
+            ],
+            Response::HTTP_OK,
+            [],
+            ['groups' => ['tip:read']]
+        );
     }
 
     /**
      * DELETE /tip/{id}
-     * Suppression d’un conseil par son identifiant.
+     * Suppression d’un conseil par son id.
      * Réservé aux administrateurs.
      */
     #[Route('/tips/{id}', name: 'tip_delete', methods: ['DELETE'])]
-    public function delete(int $id, EntityManagerInterface $em): Response
+    public function delete(Tip $tip, EntityManagerInterface $em, Security $security): Response
     {
-        $tip = $em->getRepository(Tip::class)->find($id);
+        // check si admin
+        if (!$security->isGranted('ROLE_ADMIN')) {
+            return new JsonResponse([
+                'error' => 'Accès refusé, droits insuffisants',
+            ], Response::HTTP_FORBIDDEN);
+        }
+
         if (!$tip) {
             return new JsonResponse(['error' => 'Tip not found'], Response::HTTP_NOT_FOUND);
         }
@@ -156,6 +162,8 @@ final class TipController extends AbstractController
         $em->remove($tip);
         $em->flush();
 
-        return new JsonResponse(null, Response::HTTP_NO_CONTENT);
+        return new JsonResponse([
+            'message' => 'Le conseil a bien été supprimé',
+        ], Response::HTTP_OK);
     }
 }
